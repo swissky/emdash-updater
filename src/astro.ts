@@ -1,11 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import type { AstroIntegration } from "astro";
 
+import { findCloudflareConfig } from "../tools/cloudflare-config.mjs";
 import { isUpdatePreviewBuild } from "../tools/markers.mjs";
-import { prepareUpdatePreview } from "../tools/preview-build.mjs";
+import { patchCloudflareBuildOutput, prepareUpdatePreview } from "../tools/preview-build.mjs";
 import { restoreBeforeUpdate } from "../tools/rollback-build.mjs";
 
 function installedVersion(require: NodeRequire, name: string): string {
@@ -45,7 +46,8 @@ export interface UpdaterOptions {
 	/**
 	 * Test each update on a copy of the site before it goes live. Needs
 	 * Cloudflare Workers Builds and D1; defaults to on when the site has a
-	 * `wrangler.jsonc`. Without it, updates go straight to the live branch.
+	 * `cloudflare.config.ts` or `wrangler.jsonc`. Without it, updates go
+	 * straight to the live branch.
 	 */
 	previews?: boolean;
 }
@@ -53,20 +55,32 @@ export interface UpdaterOptions {
 export default function updater(options: UpdaterOptions = {}): AstroIntegration {
 	let root: URL | undefined;
 	let previews = false;
+	let pendingPreviewResources: Awaited<ReturnType<typeof prepareUpdatePreview>> | undefined;
 	return {
 		name: "emdash-updater",
 		hooks: {
 			// Only after a successful build, so a failed undo never leaves the
 			// old content running on the new code.
 			async "astro:build:done"({ logger }) {
-				if (!root || !previews || !process.env.WORKERS_CI_BRANCH || isUpdatePreviewBuild()) return;
-				await restoreBeforeUpdate({ root, log: (m) => logger.info(m) });
+				if (!root || !previews) return;
+				if (pendingPreviewResources?.kind === "cloudflare") {
+					patchCloudflareBuildOutput(root, pendingPreviewResources.resources);
+					logger.info(
+						"[emdash-updater] Preview uses copies of the live content. The live site is unchanged.",
+					);
+					return;
+				}
+				if (!process.env.WORKERS_CI_BRANCH || isUpdatePreviewBuild()) return;
+				await restoreBeforeUpdate({ root, log: (m: string) => logger.info(m) });
 			},
 			async "astro:config:setup"({ config, updateConfig, injectRoute, command, logger }) {
 				root = config.root;
-				previews = options.previews ?? existsSync(new URL("wrangler.jsonc", config.root));
+				previews = options.previews ?? findCloudflareConfig(config.root) !== null;
 				if (previews && command === "build" && isUpdatePreviewBuild()) {
-					await prepareUpdatePreview({ root: config.root, log: (m) => logger.info(m) });
+					pendingPreviewResources = await prepareUpdatePreview({
+						root: config.root,
+						log: (m: string) => logger.info(m),
+					});
 				}
 				const packageUrl = new URL("package.json", config.root);
 				const pkg = JSON.parse(readFileSync(packageUrl, "utf8"));

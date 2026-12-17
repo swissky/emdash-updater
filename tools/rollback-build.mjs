@@ -1,12 +1,9 @@
-import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { readCloudflareConfig, resolveD1Id } from "./cloudflare-config.mjs";
 import { ROLLBACK_MARKER } from "./markers.mjs";
 import { cloudflare } from "./preview-resources.mjs";
-
-/** Loaded when first needed: only Cloudflare sites install wrangler. */
-const wrangler = () => createRequire(import.meta.url)("wrangler");
 
 export { ROLLBACK_MARKER };
 const DONE_OPTION = "plugin:emdash-updater:rollbackDone";
@@ -27,23 +24,22 @@ export async function restoreBeforeUpdate({ root, env = process.env, log = conso
 	const { id, before } = last;
 	if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Number.isNaN(Date.parse(before)))
 		throw new Error(`[emdash-updater] ${ROLLBACK_MARKER} is invalid.`);
-	const { rawConfig } = wrangler().experimental_readRawConfig({
-		config: fileURLToPath(new URL("wrangler.jsonc", root)),
-	});
+	const { rawConfig } = await readCloudflareConfig(root, { isPreview: false });
 	const db = rawConfig.d1_databases?.find((d) => d.binding === "DB") ?? rawConfig.d1_databases?.[0];
-	if (!db?.database_id) throw new Error("[emdash-updater] No D1 database to restore.");
+	if (!db) throw new Error("[emdash-updater] No D1 database to restore.");
 	const call = cloudflare(env, fetchImpl);
+	const databaseId = await resolveD1Id(call, db);
 	const query = (sql) =>
-		call(`/d1/database/${db.database_id}/query`, { method: "POST", json: { sql } });
+		call(`/d1/database/${databaseId}/query`, { method: "POST", json: { sql } });
 
 	const [done] = await query(`SELECT value FROM options WHERE name = ${literal(DONE_OPTION)}`);
 	if (done.results[0]?.value === JSON.stringify(id)) {
 		log("[emdash-updater] The database was already restored for this undo.");
 		return false;
 	}
-	log(`[emdash-updater] Restoring ${db.database_name} to ${before} (before the update)...`);
+	log(`[emdash-updater] Restoring ${db.database_name ?? databaseId} to ${before} (before the update)...`);
 	await call(
-		`/d1/database/${db.database_id}/time_travel/restore?${new URLSearchParams({ timestamp: before })}`,
+		`/d1/database/${databaseId}/time_travel/restore?${new URLSearchParams({ timestamp: before })}`,
 		{ method: "POST" },
 	);
 	// The restored database still holds this update as "waiting for a decision"

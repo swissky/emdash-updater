@@ -65,14 +65,19 @@ Other Admins still see the installed and available versions, with a note that yo
 
 ### Cloudflare Workers: test versions
 
-Test versions need Cloudflare Workers Builds connected to your GitHub repository, with builds for non-production branches turned on. Point `main` in `wrangler.jsonc` at a worker file that re-exports the plugin's worker:
+Test versions need Cloudflare Workers Builds connected to your GitHub repository, with builds for non-production branches turned on. Point `worker.entrypoint` in `cloudflare.config.ts` (or `main` in `wrangler.jsonc`) at a worker file that re-exports the plugin's worker:
 
 ```ts
 // src/worker.ts
-export { default, PluginBridge } from "emdash-updater/worker";
+export {
+	EmDashWorker as default,
+	EmDashRoom,
+	EmDashRoomSite,
+	PluginBridge,
+} from "emdash-updater/worker";
 ```
 
-The plugin turns test versions on when it finds a `wrangler.jsonc`. To update straight to the live site instead, use `updater({ previews: false })`.
+The plugin turns test versions on when it finds a `cloudflare.config.ts` or `wrangler.jsonc`. For `cloudflare.config.ts` projects in Workers Builds, set the deploy command to `npx cf deploy --prebuilt` and the Preview command to `npx cf previews deploy --prebuilt`. To update straight to the live site instead, use `updater({ previews: false })`.
 
 ## Connect GitHub
 

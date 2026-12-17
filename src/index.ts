@@ -28,7 +28,10 @@ const previewBuild = typeof __UPDATER_PREVIEW_BUILD__ !== "undefined" && __UPDAT
 const previews = typeof __UPDATER_PREVIEWS__ === "undefined" || __UPDATER_PREVIEWS__;
 
 const ID = "emdash-updater";
-const VERSION = "1.2.0";
+const DISPLAY_NAME = "Updates";
+const DESCRIPTION =
+	"Update EmDash from the admin with one click: commits the new versions to GitHub, waits for your hosting to deploy, and can undo.";
+const VERSION = "1.3.0";
 const ALLOWED_HOSTS = ["api.github.com", "registry.npmjs.org"];
 const STATE_TTL_MS = 10 * 60 * 1000;
 const ADMIN_PAGE = `/_emdash/admin/plugins/${ID}/`;
@@ -309,7 +312,7 @@ async function refreshUpdate(ctx: Ctx, update: PreviewUpdate): Promise<PreviewUp
 }
 
 /** package.json, and the lockfile when the update changed it, as they were before the update. */
-async function previousFiles(client: RepoClient, ref: string, lockfile?: string) {
+async function previousFiles(client: RepoClient, ref: string, lockfile?: string): Promise<FileChange[]> {
 	const paths = lockfile ? ["package.json", lockfile] : ["package.json"];
 	return Promise.all(
 		paths.map(async (path) => {
@@ -491,10 +494,12 @@ export function createPlugin(options: UpdaterOptions = {}) {
 		!allowed || allowed.includes(ctx.user?.email?.trim().toLowerCase() ?? "");
 	const plugin = definePlugin({
 		id: ID,
+		displayName: DISPLAY_NAME,
+		description: DESCRIPTION,
 		version: VERSION,
 		capabilities: ["network:request"],
 		allowedHosts: ALLOWED_HOSTS,
-		admin: { pages, settingsSchema },
+		admin: { entry: "emdash-updater/admin", pages, settingsSchema },
 		routes: {
 			status: {
 				methods: ["POST"],

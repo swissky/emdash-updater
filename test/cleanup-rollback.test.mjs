@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { deletePreviewCopies } from "../tools/preview-cleanup.mjs";
-import { previewNames } from "../tools/preview-build.mjs";
+import { patchCloudflareBuildOutput, previewNames } from "../tools/preview-build.mjs";
 import { restoreBeforeUpdate, ROLLBACK_MARKER } from "../tools/rollback-build.mjs";
 
 const config = {
@@ -103,4 +103,80 @@ test("refuses a malformed marker", async (t) => {
 		/invalid/,
 	);
 	assert.equal(cf.requests.length, 0);
+});
+
+test("restores from cloudflare.config.ts and resolves database_id by name", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "updater-cfconfig-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const pkgDir = join(dir, "node_modules", "@cloudflare", "config");
+	mkdirSync(pkgDir, { recursive: true });
+	writeFileSync(
+		join(pkgDir, "package.json"),
+		JSON.stringify({ name: "@cloudflare/config", type: "module", exports: { ".": { import: "./index.mjs" } } }),
+	);
+	writeFileSync(
+		join(pkgDir, "index.mjs"),
+		`export async function loadAndParseConfig() {
+			return { result: { success: true, data: { worker: { name: "cf-site" } } } };
+		}
+		export function convertToWranglerConfig() {
+			return { name: "cf-site", d1_databases: [{ binding: "DB", database_name: "cf-site-db" }] };
+		}\n`,
+	);
+	writeFileSync(join(dir, "cloudflare.config.ts"), "export default {};\n");
+	writeFileSync(join(dir, ROLLBACK_MARKER), JSON.stringify({ id, before, bumps: [], finishedAt: before }));
+	const requests = [];
+	const fetchImpl = async (url, init = {}) => {
+		requests.push({ url, method: init.method ?? "GET", body: init.body });
+		if (url.includes("/d1/database?name=cf-site-db"))
+			return Response.json({ success: true, result: [{ name: "cf-site-db", uuid: "resolved-db" }] });
+		return Response.json({ success: true, result: [{ results: [] }] });
+	};
+	const restored = await restoreBeforeUpdate({
+		root: pathToFileURL(`${dir}/`),
+		env,
+		log: () => {},
+		fetchImpl,
+	});
+	assert.equal(restored, true);
+	assert.ok(requests.some((r) => r.url.includes("/d1/database/resolved-db/time_travel/restore")));
+});
+
+test("patches .cloudflare/output worker.config.json bindings for previews", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "updater-cfout-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const versionDir = join(dir, ".cloudflare", "output", "v1");
+	const outputDir = join(versionDir, "workers", "default");
+	mkdirSync(outputDir, { recursive: true });
+	const rootConfigPath = join(versionDir, "config.json");
+	writeFileSync(rootConfigPath, JSON.stringify({ buildContext: { isPreview: false, mode: "production" } }));
+	const outputPath = join(outputDir, "worker.config.json");
+	writeFileSync(
+		outputPath,
+		JSON.stringify({
+			name: "site",
+			triggers: [{ type: "scheduled", schedule: "* * * * *" }],
+			env: {
+				DB: { type: "d1", name: "site", id: "live-db" },
+				MEDIA: { type: "r2", name: "site-media" },
+				EMAIL: { type: "send-email" },
+			},
+		}),
+	);
+	patchCloudflareBuildOutput(pathToFileURL(`${dir}/`), {
+		d1: [{ binding: "DB", database_name: "site-preview-db", database_id: "preview-db" }],
+		r2: [{ binding: "MEDIA", bucket_name: "site-preview-media" }],
+		kv: [{ binding: "SESSION", id: "preview-kv" }],
+	});
+	const patched = JSON.parse(readFileSync(outputPath, "utf8"));
+	assert.deepEqual(patched.env.DB, { type: "d1", name: "site-preview-db", id: "preview-db" });
+	assert.deepEqual(patched.env.MEDIA, { type: "r2", name: "site-preview-media" });
+	assert.deepEqual(patched.env.SESSION, { type: "kv", id: "preview-kv" });
+	assert.deepEqual(patched.env.EMAIL, { type: "send-email" }, "Unrelated bindings stay untouched");
+	assert.equal(patched.triggers, undefined, "Strips triggers so cf previews deploy accepts the output");
+	assert.equal(
+		JSON.parse(readFileSync(rootConfigPath, "utf8")).buildContext.isPreview,
+		true,
+		"Marks build output as preview for cf previews deploy --prebuilt",
+	);
 });

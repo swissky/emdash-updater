@@ -1,3 +1,5 @@
+import type { CommitStatus } from "./preview.js";
+
 const API = "https://api.github.com";
 const UA = "emdash-updater";
 

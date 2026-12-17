@@ -119,3 +119,21 @@ test("update branch builds are marked as previews", (t) => {
 		"The live site has no sign-in link route",
 	);
 });
+
+test("cloudflare.config.ts enables previews without wrangler.jsonc", (t) => {
+	const site = consumer(t);
+	const previous = process.env.WORKERS_CI_BRANCH;
+	t.after(() => {
+		if (previous === undefined) delete process.env.WORKERS_CI_BRANCH;
+		else process.env.WORKERS_CI_BRANCH = previous;
+	});
+	process.env.WORKERS_CI_BRANCH = "emdash-update-1-8-0";
+	writeFileSync(fileURLToPath(new URL("cloudflare.config.ts", site.root)), "export default {};\n");
+	const preview = site.run();
+	assert.equal(preview.defines.__UPDATER_PREVIEWS__, true);
+	assert.equal(preview.defines.__UPDATER_PREVIEW_BUILD__, true);
+	assert.ok(
+		preview.routes.some((r) => r.pattern === "/_emdash/updater/preview-login"),
+		"cloudflare.config.ts sites build test versions too",
+	);
+});

@@ -25,9 +25,11 @@ function base64url(bytes: Uint8Array): string {
 		.replaceAll("/", "_")
 		.replace(/=+$/, "");
 }
-function fromBase64url(value: string): Uint8Array {
+function fromBase64url(value: string): Uint8Array<ArrayBuffer> {
 	const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-	return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
 }
 function key(secret: string, usage: "sign" | "verify") {
 	return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
